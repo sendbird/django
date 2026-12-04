@@ -2,13 +2,14 @@ import collections.abc
 from datetime import datetime
 from math import ceil
 from operator import attrgetter
+from unittest import mock
 
 from django.core.exceptions import FieldError
 from django.db import connection, models
-from django.db.models import Exists, Max, OuterRef
-from django.db.models.functions import Substr
+from django.db.models import Exists, Max, OuterRef, Value
+from django.db.models.functions import Lower, Substr
 from django.test import TestCase, skipUnlessDBFeature
-from django.test.utils import isolate_apps
+from django.test.utils import isolate_apps, register_lookup
 from django.utils.deprecation import RemovedInDjango40Warning
 
 from .models import (
@@ -584,6 +585,34 @@ class LookupTests(TestCase):
             )
         sql = ctx.captured_queries[0]['sql']
         self.assertIn('IN (%s)' % self.a1.pk, sql)
+
+    def test_in_bilateral_transform_unbalanced_params(self):
+        """
+        A bilateral transform can compile None to a parameter-less NULL, so
+        the placeholders and parameters no longer line up one to one.
+        """
+        class BilateralLower(Lower):
+            bilateral = True
+
+        with register_lookup(models.CharField, BilateralLower):
+            with mock.patch.object(connection.ops, 'max_in_list_size', return_value=2):
+                qs = Article.objects.filter(
+                    headline__lower__in=[None, 'article 1', 'article 2'],
+                )
+                with self.assertRaises(ValueError):
+                    list(qs)
+
+    def test_range_lookup_requires_exactly_two_values(self):
+        qs = Article.objects.filter(headline__range=['a', 'b', 'c'])
+        with self.assertRaises(ValueError):
+            list(qs)
+
+    def test_range_lookup_requires_two_values_with_percent_alias(self):
+        qs = Article.objects.annotate(
+            **{'x%sy': Value('value', output_field=models.CharField())}
+        ).filter(**{'x%sy__range': ['a', 'b', 'c']})
+        with self.assertRaises(ValueError):
+            list(qs)
 
     def test_error_messages(self):
         # Programming errors are pointed out with nice error messages
